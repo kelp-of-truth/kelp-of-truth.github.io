@@ -134,7 +134,7 @@
     <button id="loopBtn" class="tog" aria-label="1曲をくり返す" aria-pressed="false"><svg viewBox="0 0 24 24"><path d="M7 7h10v3l4-4-4-4v3H5v6h2V7zm10 10H7v-3l-4 4 4 4v-3h12v-6h-2v4zm-4-2V9h-1l-2 1v1h1.5v4H13z"/></svg></button>
   </div>
 
-  <label class="open">MIDIを追加<input type="file" id="file" accept=".mid,.midi,audio/midi,audio/x-midi" multiple hidden></label>
+  <label class="open">+ MIDI<input type="file" id="file" accept=".mid,.midi,audio/midi,audio/x-midi" multiple hidden></label>
 
   <div class="list">
     <div class="head"><div class="label">TRACKS<span id="storeNote"></span></div><button id="editBtn" class="edit" hidden>編集</button></div>
@@ -145,8 +145,8 @@
     <summary>設定</summary>
     <div class="row"><label for="vol">音量</label><input type="range" id="vol" min="0" max="100" value="70"><output id="volO">70</output></div>
     <div class="row"><label for="speed">テンポ</label><input type="range" id="speed" min="50" max="200" step="5" value="100"><output id="speedO">100%</output></div>
-    <div class="row"><label for="rev">リバーブ</label><input type="range" id="rev" min="0" max="100" value="0"><output id="revO">0%</output></div>
-    <div class="row"><label for="cho">コーラス</label><input type="range" id="cho" min="0" max="100" value="0"><output id="choO">0%</output></div>
+    <div class="row"><label for="rev">リバーブ</label><input type="range" id="rev" min="0" max="100" value="50"><output id="revO">50%</output></div>
+    <div class="row"><label for="cho">コーラス</label><input type="range" id="cho" min="0" max="100" value="50"><output id="choO">50%</output></div>
   </details>
 </main>
 
@@ -156,7 +156,7 @@
 const $ = id => document.getElementById(id);
 
 
-const ui = {rev:0, cho:0, loop:false, vol:.7, rate:1};
+const ui = {rev:.5, cho:.5, loop:false, vol:.7, rate:1};
 let offline=false;
 let ctx=null, master=null, noiseBuf=null, revBus=null, chIn=null, analyser=null, compNode=null, mediaDest=null, audioEl=null, lastErr='', revConv=null, revOutN=null, chOutN=null, revLive=false, chLive=false;
 const chans=[]; const voices=[];
@@ -590,8 +590,11 @@ const store = (() => {
   const s = { ok: false };
   s.open = () => new Promise((res) => {
     try {
-      const r = indexedDB.open("midi-player", 1);
-      r.onupgradeneeded = () => { r.result.createObjectStore("tracks", { keyPath: "id" }); r.result.createObjectStore("meta"); };
+      const r = indexedDB.open("midi-player", 2);
+      r.onupgradeneeded = () => {
+        const d = r.result;
+        for (const [n, o] of [["tracks", { keyPath: "id" }], ["meta"], ["audio", { keyPath: "id" }]]) if (!d.objectStoreNames.contains(n)) d.createObjectStore(n, o);
+      };
       r.onsuccess = () => { db = r.result; s.ok = true; res(true); };
       r.onerror = r.onblocked = () => res(false);
     } catch (e) { res(false); }
@@ -606,7 +609,9 @@ const store = (() => {
   });
   s.loadAll = async () => ({ recs: (await run("tracks", "readonly", (o) => o.getAll())) || [], order: (await run("meta", "readonly", (o) => o.get("order"))) || [] });
   s.put = (rec) => run("tracks", "readwrite", (o) => o.put(rec));
-  s.del = (id) => run("tracks", "readwrite", (o) => o.delete(id));
+  s.del = (id) => run("tracks", "readwrite", (o) => o.delete(id)).then(() => run("audio", "readwrite", (o) => o.delete(id)));
+  s.getAudio = (id) => run("audio", "readonly", (o) => o.get(id));
+  s.putAudio = (rec) => run("audio", "readwrite", (o) => o.put(rec));
   s.setOrder = (ids) => run("meta", "readwrite", (o) => o.put(ids, "order"));
   return s;
 })();
@@ -773,21 +778,46 @@ async function renderSong(s, onProgress) {
       });
     }
     const buf = await ctx.startRendering();
-    return { url: URL.createObjectURL(encodeWav(buf)), vis: analyze(buf) };
+    const blob = encodeWav(buf);
+    return { url: URL.createObjectURL(blob), vis: analyze(buf), blob };
   } finally {
     offline = false; ctx = null; chans.length = 0; voices.length = 0;
   }
 }
 
 let renderQ = Promise.resolve();
+// 保存した音声が使えるかの目印。音源の中身・リバーブ・コーラスが変わったら作り直す
+const AUDIO_VER = 1;
+const bakeKey = () => AUDIO_VER + "|" + ui.rev.toFixed(2) + "|" + ui.cho.toFixed(2);
+async function cachedAudio(t) {
+  if (!store.ok || !t.id || !t.buf) return null;
+  try {
+    const r = await store.getAudio(t.id);
+    if (r && r.key === bakeKey() && r.data) return { url: URL.createObjectURL(new Blob([r.data], { type: "audio/wav" })), vis: r.vis };
+  } catch (e) {}
+  return null;
+}
+function saveAudio(t, r) {
+  if (!store.ok || !t.id || !t.buf || !r.blob) return;
+  const key = bakeKey();
+  r.blob.arrayBuffer().then((data) => store.putAudio({ id: t.id, key, data, vis: r.vis })).catch(() => {});   // 容量が足りないときは保存しないだけ
+}
 function ensureAudio(t, s) {
   if (t.url) return Promise.resolve(t);
   if (!t.job) {
-    const job = renderQ.then(() => {
-      if (tracks[index] !== t) throw new Error("skip");   // もう別の曲に移っていたら変換しない
-      return renderSong(s, (pct) => { if (tracks[index] === t) msg("変換中 " + pct + "%"); });
+    const job = cachedAudio(t).then(async (c) => {
+      if (c) return c;
+      const r = renderQ.then(async () => {
+        if (tracks[index] !== t) throw new Error("skip");   // もう別の曲に移っていたら変換しない
+        msg("変換中");
+        await new Promise((res) => setTimeout(res, 30));
+        return renderSong(s, (pct) => { if (tracks[index] === t) msg("変換中 " + pct + "%"); });
+      });
+      renderQ = r.catch(() => {});
+      const out = await r;
+      saveAudio(t, out);
+      return out;
     });
-    renderQ = job.catch(() => {});
     t.job = job.then((r) => { t.url = r.url; t.vis = r.vis; t.job = null; return t; }, (e) => { t.job = null; throw e; });
   }
   return t.job;
@@ -852,7 +882,6 @@ async function select(i, auto) {
     const s = await ensureSong(t);
     if (my !== token) return;
     $("dur").textContent = fmt(s.duration - s.start); renderList();
-    if (!t.url) { msg("変換中"); await new Promise((r) => setTimeout(r, 30)); }
     await ensureAudio(t, s);
     if (my !== token) return;
     s.vis = t.vis; song = s;
