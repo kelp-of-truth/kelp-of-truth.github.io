@@ -1,0 +1,940 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>MIDI Player</title>
+<style>
+  :root {
+    --bg: #ffffff;
+    --fg: #111111;
+    --mute: #8a8a8a;
+    --faint: #c4c4c4;
+    --line: #e4e4e4;
+    --layer: #f4f4f4;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    background: var(--bg);
+    color: var(--fg);
+    font-family: system-ui, -apple-system, "Hiragino Sans", "Noto Sans JP", sans-serif;
+    -webkit-font-smoothing: antialiased;
+  }
+  button { font: inherit; color: inherit; background: none; border: 0; cursor: pointer; -webkit-tap-highlight-color: transparent; }
+  .player { max-width: 480px; margin: 0 auto; padding: 24px 20px 56px; }
+  .label { font-size: 12px; letter-spacing: .08em; color: var(--mute); }
+
+  .cover { width: 100%; aspect-ratio: 1 / 1; background: var(--layer); margin-top: 12px; overflow: hidden; }
+  .cover { position: relative; }
+  /* 白い線を差分合成で重ねるので、画像の有無・明暗に関係なく見える */
+  /* ぼかしで端が薄くならないよう、枠より少し大きく描いてはみ出し分は隠す */
+  .cover canvas { position: absolute; inset: -20px; width: calc(100% + 40px); height: calc(100% + 40px); filter: blur(7px); mix-blend-mode: difference; pointer-events: none; }
+  .now { margin-top: 20px; }
+  .now .num { min-height: 1.2em; font-size: 12px; color: var(--mute); font-variant-numeric: tabular-nums; }
+  .now h1 { font-size: 20px; font-weight: 600; margin-top: 4px; overflow-wrap: anywhere; min-height: 1.4em; }
+  .now .msg { font-size: 12px; color: var(--mute); margin-top: 6px; min-height: 1.5em; }
+
+  .seek { margin-top: 14px; padding: 10px 0; cursor: pointer; touch-action: none; }
+  .seek .bar { height: 2px; background: var(--line); position: relative; }
+  .seek .fill { position: absolute; left: 0; top: 0; bottom: 0; width: 0; background: var(--fg); }
+  .times { display: flex; justify-content: space-between; font-size: 12px; color: var(--mute); font-variant-numeric: tabular-nums; }
+
+  .controls { display: flex; justify-content: center; align-items: center; gap: 20px; margin-top: 20px; }
+  .controls button { width: 44px; height: 44px; display: grid; place-items: center; color: var(--mute); }
+  .controls button:hover { color: var(--fg); }
+  .controls .play { color: var(--fg); }
+  .controls .tog { position: relative; }
+  .controls .tog svg { width: 24px; height: 24px; }
+  .controls .tog.on { color: var(--fg); }
+  .controls .tog.on::after { content: ""; position: absolute; bottom: 5px; left: 50%; width: 4px; height: 4px; margin-left: -2px; background: var(--fg); }
+  .controls svg { width: 28px; height: 28px; fill: currentColor; }
+  .controls .play svg { width: 34px; height: 34px; }
+  .controls .pause-icon { display: none; }
+  .playing .controls .pause-icon { display: block; }
+  .playing .controls .play-icon { display: none; }
+
+  .open { display: inline-block; margin-top: 28px; font-size: 13px; color: var(--mute); cursor: pointer; }
+  .open:hover { color: var(--fg); }
+
+  .list { margin-top: 20px; }
+  .list .label { margin-bottom: 4px; }
+  .track {
+    position: relative; width: 100%; text-align: left;
+    display: grid; grid-template-columns: 24px 1fr auto; align-items: center; gap: 12px; padding: 12px 0;
+  }
+  .track::after { content: ""; position: absolute; bottom: 0; left: 8%; right: 8%; height: 1px; background: var(--line); }
+  .track:last-child::after { display: none; }
+  .track .n { font-size: 12px; color: var(--mute); font-variant-numeric: tabular-nums; }
+  .track .t { font-size: 15px; color: var(--mute); overflow-wrap: anywhere; }
+  .track .d { font-size: 12px; color: var(--faint); font-variant-numeric: tabular-nums; }
+  .track.current .t { color: var(--fg); font-weight: 600; }
+  .track.current .n { color: var(--fg); }
+  .track:hover .t { color: var(--fg); }
+
+  details { margin-top: 36px; }
+  summary { list-style: none; cursor: pointer; font-size: 12px; letter-spacing: .08em; color: var(--mute); padding: 8px 0; }
+  summary::-webkit-details-marker { display: none; }
+  summary:hover, details[open] summary { color: var(--fg); }
+  .row { display: grid; grid-template-columns: 7em minmax(0, 1fr) 3.4em; gap: 10px; align-items: center; padding: 6px 0; }
+  .row label { font-size: 13px; color: var(--mute); }
+  .row output { text-align: right; font-size: 12px; color: var(--mute); font-variant-numeric: tabular-nums; }
+  .row select {
+    grid-column: 2 / 4; height: 36px; font: inherit; font-size: 13px; color: var(--fg);
+    background: var(--layer); border: 0; border-radius: 0; padding: 0 8px; min-width: 0;
+  }
+  .row.check { grid-template-columns: 18px 1fr; }
+  .row.check label { color: var(--fg); }
+  input[type=checkbox] { -webkit-appearance: none; appearance: none; width: 18px; height: 18px; background: var(--layer); border-radius: 0; position: relative; }
+  input[type=checkbox]:checked { background: var(--fg); }
+  input[type=checkbox]:checked::after { content: ""; position: absolute; left: 5px; top: 1px; width: 5px; height: 10px; border: solid #fff; border-width: 0 2px 2px 0; transform: rotate(45deg); }
+  input[type=range] { -webkit-appearance: none; appearance: none; background: transparent; height: 28px; width: 100%; }
+  input[type=range]::-webkit-slider-runnable-track { height: 2px; background: var(--line); }
+  input[type=range]::-webkit-slider-thumb { -webkit-appearance: none; width: 10px; height: 18px; margin-top: -8px; background: var(--fg); border: 0; border-radius: 0; }
+  input[type=range]::-moz-range-track { height: 2px; background: var(--line); }
+  input[type=range]::-moz-range-thumb { width: 10px; height: 18px; background: var(--fg); border: 0; border-radius: 0; }
+  input:disabled { opacity: .35; }
+  .note { font-size: 12px; color: var(--mute); margin-top: 10px; line-height: 1.6; }
+</style>
+</head>
+<body>
+<main class="player" id="player">
+  <div class="label">MIDI Player</div>
+
+  <div class="cover"><canvas id="fx" aria-hidden="true"></canvas></div>
+
+  <div class="now">
+    <div class="num" id="nowNum"></div>
+    <h1 id="nowTitle"></h1>
+    <div class="msg" id="nowMsg"></div>
+  </div>
+
+  <div class="seek" id="seek" aria-label="再生位置"><div class="bar"><div class="fill" id="fill"></div></div></div>
+  <div class="times"><span id="cur">0:00</span><span id="dur">0:00</span></div>
+
+  <div class="controls">
+    <button id="shuffleBtn" class="tog" aria-label="シャッフル" aria-pressed="false"><svg viewBox="0 0 24 24"><path d="M10.59 9.17L5.41 4 4 5.41l5.17 5.17 1.42-1.41zM14.5 4l2.04 2.04L4 18.59 5.41 20 17.96 7.46 20 9.5V4h-5.5zm.33 9.41l-1.41 1.41 3.13 3.13L14.5 20H20v-5.5l-2.04 2.04-3.13-3.13z"/></svg></button>
+    <button id="prev" aria-label="前の曲"><svg viewBox="0 0 24 24"><path d="M6 5h2v14H6zM20 5v14L9 12z"/></svg></button>
+    <button id="toggle" class="play" aria-label="再生 / 一時停止">
+      <svg class="play-icon" viewBox="0 0 24 24"><path d="M7 4.5v15l13-7.5z"/></svg>
+      <svg class="pause-icon" viewBox="0 0 24 24"><path d="M6 4h4v16H6zM14 4h4v16h-4z"/></svg>
+    </button>
+    <button id="next" aria-label="次の曲"><svg viewBox="0 0 24 24"><path d="M16 5h2v14h-2zM4 5v14l11-7z"/></svg></button>
+    <button id="loopBtn" class="tog" aria-label="1曲をくり返す" aria-pressed="false"><svg viewBox="0 0 24 24"><path d="M7 7h10v3l4-4-4-4v3H5v6h2V7zm10 10H7v-3l-4 4 4 4v-3h12v-6h-2v4zm-4-2V9h-1l-2 1v1h1.5v4H13z"/></svg></button>
+  </div>
+
+  <label class="open">+ MIDI<input type="file" id="file" accept=".mid,.midi,audio/midi,audio/x-midi" multiple hidden></label>
+
+  <div class="list">
+    <div class="label">TRACKS</div>
+    <div id="tracks"></div>
+  </div>
+
+  <details>
+    <summary>設定</summary>
+    <div class="row"><label for="vol">音量</label><input type="range" id="vol" min="0" max="100" value="70"><output id="volO">70</output></div>
+    <div class="row"><label for="speed">テンポ</label><input type="range" id="speed" min="50" max="200" step="5" value="100"><output id="speedO">100%</output></div>
+    <div class="row"><label for="rev">リバーブ</label><input type="range" id="rev" min="0" max="100" value="0"><output id="revO">0%</output></div>
+    <div class="row"><label for="cho">コーラス</label><input type="range" id="cho" min="0" max="100" value="0"><output id="choO">0%</output></div>
+  </details>
+</main>
+
+<script>
+(function(){
+'use strict';
+const $ = id => document.getElementById(id);
+
+
+const ui = {rev:0, cho:0, loop:false, vol:.7, rate:1};
+let offline=false;
+let ctx=null, master=null, noiseBuf=null, revBus=null, chIn=null, analyser=null, compNode=null, mediaDest=null, audioEl=null, lastErr='', revConv=null, revOutN=null, chOutN=null, revLive=false, chLive=false;
+const chans=[]; const voices=[];
+let song=null, ptr=0, playing=false, startCtx=0, startSong=0, pausedAt=0;
+const mute=new Array(16).fill(false), solo=new Array(16).fill(false);
+
+const hz = n => 440*Math.pow(2,(n-69)/12);
+const anySolo = () => solo.some(Boolean);
+const audible = ch => anySolo() ? solo[ch] : !mute[ch];
+
+function silentURL(){
+  const n=8000, b=new DataView(new ArrayBuffer(44+n));
+  const w=(o,s)=>{ for(let i=0;i<s.length;i++) b.setUint8(o+i,s.charCodeAt(i)); };
+  w(0,'RIFF'); b.setUint32(4,36+n,true); w(8,'WAVE'); w(12,'fmt '); b.setUint32(16,16,true); b.setUint16(20,1,true); b.setUint16(22,1,true);
+  b.setUint32(24,8000,true); b.setUint32(28,8000,true); b.setUint16(32,1,true); b.setUint16(34,8,true); w(36,'data'); b.setUint32(40,n,true);
+  for(let i=0;i<n;i++) b.setUint8(44+i,128);
+  return URL.createObjectURL(new Blob([b],{type:'audio/wav'}));
+}
+function initAudio(octx){
+  chans.length=0; voices.length=0; revLive=false; chLive=false;
+  scWaves.clear();   // 波形は作ったコンテキストでしか使えないので、毎回作り直す
+  ctx = octx;
+  master = ctx.createGain(); master.gain.value = .9;
+  const comp = ctx.createDynamicsCompressor();
+  comp.threshold.value=-16; comp.ratio.value=6; comp.attack.value=.004; comp.release.value=.2;
+  master.connect(comp); comp.connect(ctx.destination);
+  noiseBuf = ctx.createBuffer(1, ctx.sampleRate*2, ctx.sampleRate);
+  const d = noiseBuf.getChannelData(0); for(let i=0;i<d.length;i++) d[i]=Math.random()*2-1;
+  const conv=ctx.createGain(); conv.gain.value=.1;
+  revBus=ctx.createGain(); const revOut=ctx.createGain(); revOut.gain.value=.9;
+  [[0,-1],[.0023,1]].forEach(([off,side])=>{
+    const sum=ctx.createGain(); sum.gain.value=.22;
+    [.0297,.0371,.0411,.0437].forEach(dt=>{
+      const dl=ctx.createDelay(.2); dl.delayTime.value=dt+off;
+      const lp=ctx.createBiquadFilter(); lp.type='lowpass'; lp.frequency.value=3800; lp.Q.value=0;
+      const fb=ctx.createGain(); fb.gain.value=.82;
+      conv.connect(dl); dl.connect(lp); lp.connect(fb); fb.connect(dl); lp.connect(sum);
+    });
+    let node=sum;
+    [.005,.0033].forEach(dt=>{
+      const s=ctx.createGain(), dl=ctx.createDelay(.1), fb=ctx.createGain(), ff=ctx.createGain(), out=ctx.createGain();
+      dl.delayTime.value=dt+off; fb.gain.value=.5; ff.gain.value=-.5;
+      node.connect(s); s.connect(dl); dl.connect(fb); fb.connect(s); s.connect(ff); ff.connect(out); dl.connect(out);
+      node=out;
+    });
+    if(ctx.createStereoPanner){ const pp=ctx.createStereoPanner(); pp.pan.value=side*.9; node.connect(pp); pp.connect(revOut); } else node.connect(revOut);
+  });
+  revConv=conv; revOutN=revOut; revLive=false;
+  chIn=ctx.createGain(); const chOut=ctx.createGain(); chOut.gain.value=.8;
+  [[.021,.4,-1],[.029,.53,1]].forEach(([dt,rate,side])=>{
+    const dl=ctx.createDelay(.1); dl.delayTime.value=dt;
+    const lf=ctx.createOscillator(), lg=ctx.createGain(); lf.frequency.value=rate; lg.gain.value=.004; lf.connect(lg); lg.connect(dl.delayTime); lf.start();
+    chIn.connect(dl);
+    if(ctx.createStereoPanner){ const pp=ctx.createStereoPanner(); pp.pan.value=side*.8; dl.connect(pp); pp.connect(chOut); } else dl.connect(chOut);
+  });
+  chOutN=chOut; chLive=false; fxUpdate();
+  for(let i=0;i<16;i++){
+    const input=ctx.createGain(); let pan=null;
+    if(ctx.createStereoPanner){ pan=ctx.createStereoPanner(); input.connect(pan); pan.connect(master); } else input.connect(master);
+    const rev=ctx.createGain(), cho=ctx.createGain(); rev.gain.value=0; cho.gain.value=0;
+    input.connect(rev); rev.connect(revBus); input.connect(cho); cho.connect(chIn);
+    chans.push({input,pan,rev,cho,r91:40,c93:0,program:0,vol:100,expr:127,panv:64,bendRaw:8192,range:2,cents:0,sustain:false,rpn:[127,127]});
+  }
+  resetChans();
+}
+function resetChans(){
+  const t = ctx.currentTime;
+  chans.forEach((c,i)=>{
+    c.program=0;c.vol=100;c.expr=127;c.panv=64;c.bendRaw=8192;c.range=2;c.cents=0;c.sustain=false;c.rpn=[127,127];c.r91=40;c.c93=0;
+    applyGain(i,t); applyPan(i,t); applySends(i,t);
+  });
+}
+function applyGain(i,t){
+  const c=chans[i];
+  const g = audible(i) ? Math.pow(c.vol/127,2)*Math.pow(c.expr/127,2)*1.6 : 0;
+  c.input.gain.setTargetAtTime(g,t,.01);
+}
+function applyPan(i,t){
+  const c=chans[i]; if(!c.pan) return;
+  c.pan.pan.setTargetAtTime(Math.max(-1,Math.min(1,(c.panv-64)/63)),t,.01);
+}
+function applyBend(i,t){
+  const c=chans[i]; c.cents=(c.bendRaw-8192)/8192*c.range*100;
+  for(const v of voices) if(v.ch===i && !(v.endT<t)) for(const o of v.oscs) o.detune.setValueAtTime(c.cents+(o._d!==undefined?o._d:v.det),t);
+}
+
+function env(g,t,peak,a,d,s){
+  a=Math.max(a,.002);
+  g.setValueAtTime(0,t);
+  g.linearRampToValueAtTime(peak,t+a);
+  g.setTargetAtTime(peak*s,t+a,Math.max(d,.02)/3);
+}
+function startVoice(ch,note,vel,t){ return startSC(ch,note,vel,t); }
+function releaseVoice(v,t,fast){
+  if(v.released) return; v.released=true;
+  const rel=fast?.04:v.rel;
+  const tr=Math.max(t,v.t0+v.a+.004,ctx.currentTime);
+  for(const g of v.gains){ g.cancelScheduledValues(tr); g.setTargetAtTime(0,tr,rel/3); }
+  const end=tr+rel*1.7+.05; v.endT=end;
+  v.oscs.forEach(o=>{try{o.stop(end)}catch(e){}});
+  (v.extra||[]).forEach(o=>{try{o.stop(end)}catch(e){}});
+}
+function noteOff(ch,note,t){
+  const c=chans[ch];
+  for(const v of voices){
+    if(v.ch===ch && v.note===note && !v.released && !v.held){
+      if(c.sustain) v.held=true; else releaseVoice(v,t,false);
+      break;
+    }
+  }
+}
+function killAll(fast){ for(const v of voices.slice()) releaseVoice(v,ctx.currentTime,fast); }
+
+function applySends(i,t){
+  const c=chans[i]; if(!c||!c.rev) return;
+  c.rev.gain.setTargetAtTime(ui.rev*(.35+.65*c.r91/127)*1.2,t,.02);
+  c.cho.gain.setTargetAtTime(ui.cho*(.3+.7*c.c93/127),t,.02);
+}
+function fxUpdate(){
+  if(!ctx||!revConv) return;
+  const r=ui.rev>0, c=ui.cho>0;
+  if(r&&!revLive){ revBus.connect(revConv); revOutN.connect(master); revLive=true; }
+  if(!r&&revLive){ try{ revBus.disconnect(revConv); revOutN.disconnect(master); }catch(e){} revLive=false; }
+  if(c&&!chLive){ chOutN.connect(master); chLive=true; }
+  if(!c&&chLive){ try{ chOutN.disconnect(master); }catch(e){} chLive=false; }
+}
+function sendsAll(){ if(ctx) for(let i=0;i<16;i++) applySends(i,ctx.currentTime); }
+const SCD={det:[0],q:.7,fc:6,fe:1.5,fd:.4,fa:0,a:.01,d:.3,s:.8,r:.15,vib:0,noise:0,nf:3000,dist:0,kd:0,lv:1};
+const SCF=[
+  {sp:{w:'saw',r:1.5},det:[-3,3],fc:7,fe:2.6,fd:.5,q:.5,a:.003,d:3,s:.04,r:.3,kd:1,noise:.25,nf:2500},
+  {sp:[1,.25,.08,.4,0,.18,0,.08],fc:12,fe:1,a:.002,d:1.8,s:0,r:.5,noise:.1,nf:6000,kd:1},
+  {sp:[1,.9,.55,.45,.25,.2,.1,.08,.05],det:[0,4],fc:14,fe:1,fd:.1,a:.012,d:.1,s:1,r:.07,lv:.8},
+  {sp:{w:'saw',r:1.7},fc:5,fe:3,fd:.35,a:.003,d:1.1,s:.08,r:.2,kd:1,noise:.12,nf:3500},
+  {sp:{w:'saw',r:1.4},fc:4,fe:3.2,fd:.25,q:1,a:.004,d:.7,s:.45,r:.12,lv:1.1},
+  {sp:{w:'saw',r:1},det:[-9,0,9],fc:4.5,fe:1.4,fd:.3,fa:.12,a:.1,d:.4,s:.9,r:.35,vib:6},
+  {sp:{w:'saw',r:1.1},det:[-12,-4,4,12],fc:4,fe:1.2,fa:.2,a:.18,d:.5,s:.9,r:.5,vib:4},
+  {sp:{w:'saw',r:.85},det:[-4,4],fc:3,fe:3.5,fd:.15,fa:.06,a:.04,d:.2,s:.85,r:.1,lv:.9},
+  {sp:{w:'saw',r:1.1},fc:4,fe:2,fd:.2,q:1.5,a:.04,d:.2,s:.85,r:.1,vib:12},
+  {sp:[1,.12,.06,.03],fc:8,fe:1,a:.06,d:.2,s:.9,r:.1,vib:20,noise:.12,nf:5000},
+  {sp:{w:'sq',r:.9},det:[-7,7],fc:6,fe:1.6,fd:.3,a:.01,d:.2,s:.8,r:.1,vib:6,lv:.8},
+  {sp:{w:'saw',r:1.2},det:[-14,-5,5,14],fc:3,fe:1.8,fa:.5,fd:.8,a:.45,d:1,s:.85,r:.9},
+  {sp:{w:'saw',r:.9},det:[-10,10],fc:2.5,fe:3,fa:.8,fd:1.5,q:3,a:.2,d:1.2,s:.6,r:1,vib:3},
+  {sp:{w:'saw',r:1.1},det:[0,6],fc:5,fe:3,fd:.3,a:.003,d:.9,s:.05,r:.2,kd:1,noise:.15,nf:3000},
+  {sp:[1,0,.1,.5,0,.3,0,.15],fc:10,fe:1,a:.002,d:.5,s:0,r:.2,noise:.25,nf:5000},
+  {sp:{w:'saw',r:.5},fc:2,fe:4,fd:.6,q:4,a:.01,d:.6,s:.1,r:.4,noise:.5,nf:2000}
+];
+const SCO={
+  3:{det:[-10,10],d:2.4},
+  4:{sp:[1,.35,.1,.05,.02],det:[0],fc:9,fe:1.5,fd:.6,d:2.2,noise:.1},
+  5:{sp:[1,.3,.12,.06,.02],det:[-4,4],fc:8,fe:1.4,d:2.6,noise:.08},
+  6:{sp:{w:'saw',r:.9},det:[0],fe:1.5,fd:.2,d:.6,s:0,r:.1},
+  7:{sp:{w:'saw',r:1},det:[0],fc:8,fe:2.5,fd:.12,d:.35,s:.1,r:.06},
+  18:{sp:[1,.9,.5,.2,.6,.1,.05],det:[0],d:.1,s:1,r:.07},
+  19:{sp:[1,.8,.8,.6,.5,.4,.3,.2],det:[-3,0,3],a:.06,r:.35,lv:.7},
+  20:{sp:{w:'saw',r:1.2},det:[0,5],fc:6,a:.05,r:.15},
+  21:{sp:{w:'saw',r:1},det:[-7,7],fc:6,vib:5,a:.05},
+  22:{sp:{w:'saw',r:1},det:[-4,4],fc:5,vib:4,a:.05},
+  23:{sp:{w:'saw',r:1},det:[-8,8],fc:6,vib:3,a:.05},
+  24:{fc:4,fe:2,d:1.4},
+  28:{fc:3.5,d:.25,s:0,r:.08},
+  29:{dist:1,fc:7,s:.5,d:3,r:.15},
+  30:{dist:2,fc:8,s:.5,d:3,r:.15},
+  31:{sp:[1,.05],fc:10,fe:1,d:1.2,s:0},
+  32:{fc:3,fe:2.5,d:.9,s:.3},
+  35:{sp:{w:'saw',r:1.8},fc:5,fe:2,s:.6},
+  36:{fc:8,fe:4,d:.3,s:.2},
+  37:{fc:8,fe:4,d:.3,s:.2},
+  38:{det:[-6,6],fc:4,fe:5,q:4,d:.25,s:.5},
+  39:{sp:{w:'sq',r:1},det:[-6,6],fc:4,fe:5,q:4,d:.3,s:.5},
+  40:{det:[0,5],vib:6,fc:5,fa:.08,a:.08},
+  43:{det:[0,4],fc:3,vib:3,fa:.08,a:.09},
+  45:{det:[0],a:.002,d:.25,s:0,r:.1,fc:5,fe:2.5,fd:.15,vib:0,fa:0,kd:1},
+  46:{sp:{w:'saw',r:1.8},det:[0],a:.002,d:1.6,s:0,r:.3,fc:6,fe:2,fd:.3,vib:0,fa:0,kd:1,noise:.15},
+  47:{sp:[1,.2],det:[0],a:.002,d:.8,s:0,r:.3,fc:3,fe:2,fd:.2,vib:0,fa:0,noise:.3,nf:400},
+  52:{sp:{w:'saw',r:1.6},fc:3,q:2,a:.15,vib:5},
+  53:{sp:{w:'saw',r:1.6},fc:3,q:2.2,a:.15,vib:5},
+  54:{sp:{w:'saw',r:1.4},fc:3.5,q:2,a:.1,vib:5},
+  55:{det:[-20,0,20],a:.005,d:.6,s:0,r:.3,fe:3,fa:0,vib:0},
+  56:{fc:4,fe:4,fa:.05},
+  57:{fc:2.5},
+  58:{fc:2,lv:1.1},
+  59:{fc:3,q:4},
+  60:{fc:2.2,a:.08,fa:.1},
+  61:{det:[-8,0,8],a:.05},
+  62:{det:[-9,0,9],fc:5,a:.03},
+  63:{det:[-7,7],fc:4.5,a:.03},
+  64:{vib:14,q:2,fc:4.5},
+  68:{sp:{w:'sq',r:.8},q:3,fc:6},
+  69:{sp:{w:'sq',r:.8},q:3,fc:5},
+  70:{fc:3},
+  71:{sp:{w:'sq',r:1.3},fc:5,vib:6},
+  73:{sp:[1,.08,.04],noise:.15},
+  77:{sp:[1,.1],noise:.3,nf:4500},
+  78:{sp:[1],noise:.05},
+  79:{sp:[1,.05],noise:.05},
+  80:{sp:{w:'sq',r:.9}},
+  81:{sp:{w:'saw',r:.8},det:[-9,0,9]},
+  82:{sp:[1,.2,.1,.05],noise:.3,nf:4000},
+  84:{dist:1,fc:7},
+  86:{det:[-5,702]},
+  90:{sp:{w:'sq',r:1}},
+  93:{sp:[1,0,0,.4,0,.25,0,.15]},
+  95:{fa:1.2,fe:3.5}
+};
+function scPatch(prog){ return Object.assign({},SCD,SCF[prog>>3],SCO[prog]||{}); }
+const scWaves=new Map(), shapers=new Map();
+function scWave(sp){
+  const key=JSON.stringify(sp); let w=scWaves.get(key); if(w) return w;
+  const N=48, re=new Float32Array(N+1), im=new Float32Array(N+1);
+  if(Array.isArray(sp)) sp.forEach((a,i)=>{ if(i+1<=N) im[i+1]=a; });
+  else for(let k=1;k<=N;k++){ if(sp.w==='sq'&&k%2===0) continue; im[k]=1/Math.pow(k,sp.r); }
+  w=ctx.createPeriodicWave(re,im); scWaves.set(key,w); return w;
+}
+function shaperCurve(k){
+  let s=shapers.get(k);
+  if(!s){ const n=1024; s=new Float32Array(n); for(let i=0;i<n;i++){ const x=i/(n-1)*2-1; s[i]=Math.tanh(x*k*3)/Math.tanh(k*3)*.8; } shapers.set(k,s); }
+  return s;
+}
+function startSC(ch,note,vel,t){
+  const c=chans[ch], p=scPatch(c.program), f=hz(note), vf=vel/127;
+  const nodes=[], oscs=[], extra=[];
+  const amp=ctx.createGain(); amp.gain.value=0; nodes.push(amp);
+  const dec=p.kd?p.d*Math.pow(2,(60-note)/30):p.d;
+  env(amp.gain,t,.22*Math.pow(vf,1.15)*p.lv,p.a,dec,p.s);
+  const flt=ctx.createBiquadFilter(); flt.type='lowpass'; flt.Q.value=p.q;
+  const base=Math.max(150,Math.min(f*p.fc*(.5+.9*vf),17000)), top=Math.min(base*p.fe,19000);
+  if(p.fa>.01){ flt.frequency.setValueAtTime(base*.5,t); flt.frequency.linearRampToValueAtTime(top,t+p.fa); flt.frequency.setTargetAtTime(base,t+p.fa,p.fd); }
+  else { flt.frequency.setValueAtTime(top,t); flt.frequency.setTargetAtTime(base,t,p.fd); }
+  const mix=ctx.createGain(); mix.gain.value=1/Math.pow(p.det.length,.6);
+  const wave=scWave(p.sp);
+  p.det.forEach(d=>{
+    const o=ctx.createOscillator(); o.setPeriodicWave(wave); o.frequency.value=f; o._d=d; o.detune.value=c.cents+d;
+    o.connect(mix); oscs.push(o); nodes.push(o);
+  });
+  nodes.push(mix,flt); mix.connect(flt);
+  let tail=flt;
+  if(p.dist){ const sh=ctx.createWaveShaper(); sh.curve=shaperCurve(p.dist); sh.oversample='2x'; flt.connect(sh); tail=sh; nodes.push(sh); }
+  tail.connect(amp); amp.connect(c.input);
+  if(p.vib){
+    const lfo=ctx.createOscillator(), lg=ctx.createGain(); lfo.frequency.value=5.1+Math.random()*.5;
+    lg.gain.setValueAtTime(0,t); lg.gain.linearRampToValueAtTime(p.vib,t+.6);
+    lfo.connect(lg); oscs.forEach(o=>lg.connect(o.detune)); lfo.start(t); extra.push(lfo); nodes.push(lg);
+  }
+  if(p.noise){
+    const s=ctx.createBufferSource(); s.buffer=noiseBuf;
+    const bf=ctx.createBiquadFilter(); bf.type='bandpass'; bf.frequency.value=Math.max(p.nf,f*2); bf.Q.value=.8;
+    const ng=ctx.createGain(); ng.gain.setValueAtTime(p.noise*.35*vf,t); ng.gain.exponentialRampToValueAtTime(.0001,t+.09);
+    s.connect(bf); bf.connect(ng); ng.connect(c.input); s.start(t,Math.random()*1.5,.15); extra.push(s); nodes.push(bf,ng);
+  }
+  oscs.forEach(o=>o.start(t));
+  const v={ch,note,t0:t,a:p.a,rel:p.r,oscs,gains:[amp.gain],nodes,extra,det:0,released:false,held:false};
+  oscs[0].onended=()=>{ const i=voices.indexOf(v); if(i>=0) voices.splice(i,1); nodes.forEach(n=>{try{n.disconnect()}catch(e){}}); };
+  voices.push(v);
+  if(!offline&&voices.length>48){ const old=voices.find(x=>!x.released); if(old) releaseVoice(old,ctx.currentTime,false); }
+}
+
+function noiseHit(ch,t,dur,type,freq,q,peak){
+  const c=chans[ch];
+  const s=ctx.createBufferSource(); s.buffer=noiseBuf;
+  const f=ctx.createBiquadFilter(); f.type=type; f.frequency.value=freq; f.Q.value=q;
+  const g=ctx.createGain(); g.gain.setValueAtTime(peak,t); g.gain.exponentialRampToValueAtTime(.0001,t+dur);
+  s.connect(f); f.connect(g); g.connect(c.input);
+  s.start(t,Math.random(),dur+.05);
+}
+function toneHit(ch,t,type,f0,f1,dur,peak){
+  const c=chans[ch], o=ctx.createOscillator(), g=ctx.createGain();
+  o.type=type; o.frequency.setValueAtTime(f0,t); o.frequency.exponentialRampToValueAtTime(f1,t+dur*.4);
+  g.gain.setValueAtTime(peak,t); g.gain.exponentialRampToValueAtTime(.0001,t+dur);
+  o.connect(g); g.connect(c.input); o.start(t); o.stop(t+dur+.05);
+}
+function drum(note,vel,t){
+  const ch=9, p=.45*Math.pow(vel/127,1.2);
+  if(note===35||note===36){ toneHit(ch,t,'sine',160,42,.38,p*1.6); noiseHit(ch,t,.02,'highpass',2500,.7,p*.25); }
+  else if(note===38||note===40){ noiseHit(ch,t,.16,'bandpass',1900,.8,p*.9); toneHit(ch,t,'triangle',230,150,.12,p*.7); }
+  else if(note===37){ toneHit(ch,t,'square',900,700,.03,p*.4); }
+  else if(note===39){ for(let k=0;k<3;k++) noiseHit(ch,t+k*.012,.05,'bandpass',1500,1.1,p*.7); noiseHit(ch,t+.04,.15,'bandpass',1500,1.1,p*.6); }
+  else if(note===42||note===44){ noiseHit(ch,t,.05,'highpass',7500,.7,p*.45); }
+  else if(note===46){ noiseHit(ch,t,.3,'highpass',7000,.7,p*.4); }
+  else if([41,43,45,47,48,50].includes(note)){ const b=80+(note-41)*20; toneHit(ch,t,'sine',b*1.7,b,.3,p*1.3); }
+  else if(note===49||note===57){ noiseHit(ch,t,1.4,'highpass',5000,.6,p*.5); }
+  else if(note===51||note===59||note===53){ noiseHit(ch,t,.6,'highpass',6000,.6,p*.3); toneHit(ch,t,'sine',3100,3000,.4,p*.15); }
+  else if(note===56){ toneHit(ch,t,'square',560,556,.2,p*.25); toneHit(ch,t,'square',845,842,.2,p*.25); }
+  else { toneHit(ch,t,'sine',200+note*9,150+note*6,.1,p*.8); noiseHit(ch,t,.05,'highpass',5000,.8,p*.25); }
+}
+
+function control(ch,cc,val,t){
+  const c=chans[ch];
+  switch(cc){
+    case 7: c.vol=val; applyGain(ch,t); break;
+    case 11: c.expr=val; applyGain(ch,t); break;
+    case 10: c.panv=val; applyPan(ch,t); break;
+    case 64:
+      c.sustain = val>=64;
+      if(!c.sustain) for(const v of voices) if(v.ch===ch && v.held){ v.held=false; releaseVoice(v,t,false); }
+      break;
+    case 91: c.r91=val; applySends(ch,t); break;
+    case 93: c.c93=val; applySends(ch,t); break;
+    case 101: c.rpn[0]=val; break;
+    case 100: c.rpn[1]=val; break;
+    case 6: if(c.rpn[0]===0 && c.rpn[1]===0){ c.range=Math.max(1,val); applyBend(ch,t); } break;
+    case 120: case 123:
+      for(const v of voices) if(v.ch===ch) releaseVoice(v,t,cc===120); break;
+    case 121: c.expr=127; c.bendRaw=8192; c.sustain=false; applyBend(ch,t); applyGain(ch,t); break;
+  }
+}
+function handle(ev,t){
+  const c=chans[ev.ch];
+  switch(ev.k){
+    case 0: if(!audible(ev.ch)) return; if(ev.ch===9) drum(ev.a,ev.b,t); else startVoice(ev.ch,ev.a,ev.b,t); break;
+    case 1: noteOff(ev.ch,ev.a,t); break;
+    case 2: control(ev.ch,ev.a,ev.b,t); break;
+    case 3: c.program=ev.a; break;
+    case 4: c.bendRaw=ev.a; applyBend(ev.ch,t); break;
+  }
+}
+
+function parseMidi(buf,fname){
+  const d=new DataView(buf); let p=0; const L=d.byteLength;
+  const str=n=>{let s='';for(let i=0;i<n;i++)s+=String.fromCharCode(d.getUint8(p+i));p+=n;return s;};
+  if(L<14||str(4)!=='MThd') throw new Error('読み込めないファイルです');
+  const hl=d.getUint32(p); p+=4;
+  const fmt=d.getUint16(p), div=d.getUint16(p+4); p+=hl;
+  const raw=[], tempos=[]; let order=0, title='';
+  let trackNo=0;
+  while(p<L-8){
+    const id=str(4), len=d.getUint32(p); p+=4;
+    const end=Math.min(p+len,L);
+    if(id!=='MTrk'){ p=end; continue; }
+    let tick=0, run=0;
+    const vlq=()=>{let v=0,b;do{b=d.getUint8(p++);v=(v*128)+(b&127);}while((b&128)&&p<end);return v;};
+    try{
+      while(p<end){
+        tick+=vlq();
+        let st=d.getUint8(p);
+        if(st<0x80) st=run; else { p++; if(st<0xF0) run=st; }
+        if(st===0xFF){
+          const type=d.getUint8(p++), l=vlq();
+          if(type===0x51&&l===3) tempos.push({tick,us:(d.getUint8(p)<<16)|(d.getUint8(p+1)<<8)|d.getUint8(p+2)});
+          else if(type===0x03&&trackNo===0&&!title){ let s=''; for(let i=0;i<l;i++) s+=String.fromCharCode(d.getUint8(p+i)); title=s; }
+          p+=l;
+        }else if(st===0xF0||st===0xF7){ p+=vlq(); }
+        else{
+          const hi=st&0xF0, ch=st&15;
+          if(hi===0x80){ raw.push({tick,k:1,ch,a:d.getUint8(p),b:0,o:order++}); p+=2; }
+          else if(hi===0x90){ const n=d.getUint8(p), v=d.getUint8(p+1); p+=2; raw.push({tick,k:v?0:1,ch,a:n,b:v,o:order++}); }
+          else if(hi===0xA0){ p+=2; }
+          else if(hi===0xB0){ raw.push({tick,k:2,ch,a:d.getUint8(p),b:d.getUint8(p+1),o:order++}); p+=2; }
+          else if(hi===0xC0){ raw.push({tick,k:3,ch,a:d.getUint8(p),b:0,o:order++}); p+=1; }
+          else if(hi===0xD0){ p+=1; }
+          else if(hi===0xE0){ raw.push({tick,k:4,ch,a:(d.getUint8(p+1)<<7)|d.getUint8(p),b:0,o:order++}); p+=2; }
+          else { p++; }
+        }
+      }
+    }catch(e){}
+    p=end; trackNo++;
+  }
+  if(!raw.length) throw new Error('演奏データがありません');
+  const pri=e=>e.k>=2&&e.k!==0?0:(e.k===1?1:2);
+  raw.sort((x,y)=>x.tick-y.tick||pri(x)-pri(y)||x.o-y.o);
+  tempos.sort((x,y)=>x.tick-y.tick);
+  let ticksDiv=div, defUs=500000;
+  const segs=[{tick:0,sec:0,us:defUs}];
+  if(div&0x8000){ const fps=256-(div>>8), tpf=div&255; ticksDiv=1; segs[0].us=1e6/(fps*tpf); }
+  else for(const tm of tempos){
+    const last=segs[segs.length-1];
+    if(tm.tick===last.tick){ last.us=tm.us; continue; }
+    segs.push({tick:tm.tick,sec:last.sec+(tm.tick-last.tick)*last.us/1e6/ticksDiv,us:tm.us});
+  }
+  let si=0;
+  const events=raw.map(e=>{
+    while(si+1<segs.length&&segs[si+1].tick<=e.tick) si++;
+    const s=segs[si];
+    return {t:s.sec+(e.tick-s.tick)*s.us/1e6/ticksDiv,k:e.k,ch:e.ch,a:e.a,b:e.b};
+  });
+  return buildSong(events,title||fname.replace(/\.[^.]+$/,''),60e6/segs[0].us);
+}
+function buildSong(events,name,bpm){
+  const last=events.length?events[events.length-1].t:0;
+  const duration=last+.4;
+  const notes=[], open=new Map(), progs=new Array(16).fill(-1), used=new Array(16).fill(0);
+  for(const e of events){
+    if(e.k===3&&progs[e.ch]<0) progs[e.ch]=e.a;
+    if(e.k===0){
+      const key=e.ch*128+e.a, prev=open.get(key);
+      if(prev&&prev.t1==null) prev.t1=e.t;
+      const n={t0:e.t,t1:null,ch:e.ch,n:e.a,v:e.b}; notes.push(n); open.set(key,n); used[e.ch]++;
+    }else if(e.k===1){
+      const n=open.get(e.ch*128+e.a); if(n&&n.t1==null) n.t1=e.t;
+    }
+  }
+  let maxLen=0;
+  for(const n of notes){ if(n.t1==null) n.t1=duration; if(n.ch===9) n.t1=Math.min(n.t1,n.t0+.12); maxLen=Math.max(maxLen,n.t1-n.t0); }
+  return {events,notes,duration,name,bpm,progs,used,maxLen,start:notes.length?Math.max(0,notes[0].t0-.5):0};
+}
+
+
+// ===== ここからOSTプレイヤー側 =====
+// ▼ 曲データ。src に MIDIファイルのURL(.mid)を入れると、その曲が鳴ります。
+const tracks = [];
+
+let index = 0, token = 0, seeking = false;
+let shuffle = false;
+const played = [];   // シャッフル中に「前へ」で戻るための履歴
+// シャッフル時は、MIDIのある別の曲からランダムに選ぶ
+function pickNext() {
+  if (!shuffle) return index + 1;
+  const c = tracks.map((t, i) => i).filter((i) => i !== index && (tracks[i].src || tracks[i].file));
+  return c.length ? c[Math.floor(Math.random() * c.length)] : index;
+}
+function goNext(keepPlaying, fromEnd) {
+  const n = pickNext();
+  if (shuffle) { if (n === index) return; played.push(index); if (played.length > 50) played.shift(); }
+  else if (fromEnd && n >= tracks.length) return;   // 最後の曲が終わったら止まる
+  select(n, keepPlaying);
+}
+let onSongEnd = () => goNext(true, true);
+
+const fmt = (s) => { s = Math.max(0, Math.floor(s)); return Math.floor(s / 60) + ":" + String(s % 60).padStart(2, "0"); };
+const pad = (n) => String(n + 1);
+const esc = (s) => s.replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+const msg = (s) => { $("nowMsg").textContent = s || ""; };
+
+function refreshButtons() {
+  $("player").classList.toggle("playing", playing);
+  try { if ("mediaSession" in navigator) navigator.mediaSession.playbackState = playing ? "playing" : "paused"; } catch (e) {}
+}
+
+function renderList() {
+  $("tracks").innerHTML = tracks.map((t, i) => `
+    <button class="track${i === index ? " current" : ""}" data-i="${i}">
+      <span class="n">${pad(i)}</span>
+      <span class="t">${esc(t.title)}</span>
+      <span class="d">${t.song ? fmt(t.song.duration - t.song.start) : ""}</span>
+    </button>`).join("");
+}
+
+async function ensureSong(t) {
+  if (t.song) return t.song;
+  let buf;
+  if (t.file) buf = await t.file.arrayBuffer();
+  else if (t.src) {
+    const r = await fetch(t.src);
+    if (!r.ok) throw new Error("取得できません (" + r.status + ")");
+    buf = await r.arrayBuffer();
+  } else throw new Error("MIDIなし");
+  const s = parseMidi(buf, t.title);
+  s.name = t.title;
+  t.song = s;
+  return s;
+}
+
+function showTrack() {
+  const t = tracks[index];
+  $("nowNum").textContent = t ? pad(index) + " / " + tracks.length : "";
+  $("nowTitle").textContent = t ? t.title : "";
+  renderList();
+}
+
+// ---- 曲を読み込んだ時点で最後まで音声に書き出し、普通のオーディオとして再生する ----
+const au = new Audio();
+au.preload = "auto"; au.setAttribute("playsinline", "");
+const TAIL = 1.2;                 // 余韻ぶんの無音(秒)
+const VIS_FPS = 20, NBND = 5;     // 波の表示用に、帯域ごとの強さを記録しておく
+
+function encodeWav(buf) {
+  const n = buf.length, ch = 2, sr = buf.sampleRate;
+  const dv = new DataView(new ArrayBuffer(44 + n * ch * 2));
+  const w = (o, s) => { for (let i = 0; i < s.length; i++) dv.setUint8(o + i, s.charCodeAt(i)); };
+  w(0, "RIFF"); dv.setUint32(4, 36 + n * ch * 2, true); w(8, "WAVE"); w(12, "fmt ");
+  dv.setUint32(16, 16, true); dv.setUint16(20, 1, true); dv.setUint16(22, ch, true);
+  dv.setUint32(24, sr, true); dv.setUint32(28, sr * ch * 2, true); dv.setUint16(32, ch * 2, true); dv.setUint16(34, 16, true);
+  w(36, "data"); dv.setUint32(40, n * ch * 2, true);
+  const L = buf.getChannelData(0), R = buf.numberOfChannels > 1 ? buf.getChannelData(1) : L;
+  let o = 44;
+  for (let i = 0; i < n; i++) {
+    let x = Math.max(-1, Math.min(1, L[i])); dv.setInt16(o, x < 0 ? x * 32768 : x * 32767, true); o += 2;
+    x = Math.max(-1, Math.min(1, R[i])); dv.setInt16(o, x < 0 ? x * 32768 : x * 32767, true); o += 2;
+  }
+  return new Blob([dv], { type: "audio/wav" });
+}
+
+// 書き出した音から、低音〜高音の5つの帯域の強さを一定間隔で記録する(ビジュアライザー用)
+function analyze(buf) {
+  const sr = buf.sampleRate, L = buf.getChannelData(0), R = buf.numberOfChannels > 1 ? buf.getChannelData(1) : L;
+  const hop = Math.floor(sr / VIS_FPS), frames = Math.floor(buf.length / hop);
+  const out = new Float32Array(frames * NBND);
+  const k = [150, 600, 2500, 8000].map((fc) => 1 - Math.exp(-2 * Math.PI * fc / sr));
+  const lp = [0, 0, 0, 0], acc = [0, 0, 0, 0, 0];
+  let f = 0, cnt = 0;
+  for (let i = 0; i < buf.length && f < frames; i++) {
+    const x = (L[i] + R[i]) * .5;
+    for (let b = 0; b < 4; b++) lp[b] += k[b] * (x - lp[b]);
+    const v0 = lp[0], v1 = lp[1] - lp[0], v2 = lp[2] - lp[1], v3 = lp[3] - lp[2], v4 = x - lp[3];
+    acc[0] += v0 * v0; acc[1] += v1 * v1; acc[2] += v2 * v2; acc[3] += v3 * v3; acc[4] += v4 * v4;
+    if (++cnt >= hop) {
+      for (let b = 0; b < NBND; b++) { out[f * NBND + b] = Math.sqrt(acc[b] / cnt); acc[b] = 0; }
+      cnt = 0; f++;
+    }
+  }
+  for (let b = 0; b < NBND; b++) {
+    let mx = 1e-6;
+    for (let i = 0; i < frames; i++) mx = Math.max(mx, out[i * NBND + b]);
+    for (let i = 0; i < frames; i++) out[i * NBND + b] = Math.pow(Math.min(1, out[i * NBND + b] / (mx * .9)), .7) * .75;
+  }
+  return out;
+}
+
+// 先頭から最後までの演奏をオフラインで合成し、WAVにする
+async function renderSong(s, onProgress) {
+  const sr = 44100, a = s.start, total = Math.ceil((s.duration - a + TAIL) * sr);
+  const OC = window.OfflineAudioContext || window.webkitOfflineAudioContext;
+  offline = true;
+  try {
+    initAudio(new OC(2, total, sr));
+    const evs = s.events; let ei = 0;
+    // 曲の先頭からの時刻 limit(秒)より前のイベントを予約する。先の音まで一度に作ると遅くなるので、少しずつ進める
+    const feed = (limit) => {
+      while (ei < evs.length && evs[ei].t - a < limit) {
+        const ev = evs[ei++], tt = ev.t - a;
+        if (tt < 0) { if (ev.k >= 2) handle(ev, 0); }   // 開始前の音色・音量などは先に反映
+        else handle(ev, tt);
+      }
+    };
+    const STEP = Math.round(2 * sr / 128) * 128;   // 約2秒ごと
+    feed(STEP / sr);
+    for (let f = STEP; f < total; f += STEP) {
+      ctx.suspend(f / sr).then(() => {
+        feed((f + STEP) / sr);
+        if (onProgress) onProgress(Math.min(99, Math.floor(f / total * 100)));
+        ctx.resume();
+      });
+    }
+    const buf = await ctx.startRendering();
+    return { url: URL.createObjectURL(encodeWav(buf)), vis: analyze(buf) };
+  } finally {
+    offline = false; ctx = null; chans.length = 0; voices.length = 0;
+  }
+}
+
+let renderQ = Promise.resolve();
+function ensureAudio(t, s) {
+  if (t.url) return Promise.resolve(t);
+  if (!t.job) {
+    const job = renderQ.then(() => {
+      if (tracks[index] !== t) throw new Error("skip");   // もう別の曲に移っていたら変換しない
+      return renderSong(s, (pct) => { if (tracks[index] === t) msg("変換中 " + pct + "%"); });
+    });
+    renderQ = job.catch(() => {});
+    t.job = job.then((r) => { t.url = r.url; t.vis = r.vis; t.job = null; return t; }, (e) => { t.job = null; throw e; });
+  }
+  return t.job;
+}
+
+function loadAudio(t) {
+  au.src = t.url;
+  au.defaultPlaybackRate = ui.rate; au.playbackRate = ui.rate;
+  au.preservesPitch = true; au.webkitPreservesPitch = true; au.mozPreservesPitch = true;
+  au.volume = ui.vol;
+  updateMeta();
+}
+function updateMeta() {
+  try {
+    if (!("mediaSession" in navigator)) return;
+    const t = tracks[index];
+    navigator.mediaSession.metadata = new MediaMetadata({ title: t ? t.title : "MIDI Player", artist: "MIDI Player" });
+  } catch (e) {}
+}
+function setupMediaSession() {
+  try {
+    if (!("mediaSession" in navigator)) return;
+    const m = navigator.mediaSession;
+    m.setActionHandler("play", () => au.play());
+    m.setActionHandler("pause", () => au.pause());
+    m.setActionHandler("previoustrack", () => $("prev").onclick());
+    m.setActionHandler("nexttrack", () => $("next").onclick());
+    m.setActionHandler("seekto", (e) => { if (e && e.seekTime != null) au.currentTime = e.seekTime; });
+  } catch (e) {}
+}
+
+let quiet = false;   // 内部の無音再生中は、ボタン表示を変えない
+au.addEventListener("play", () => { if (quiet) return; playing = true; refreshButtons(); });
+au.addEventListener("pause", () => { if (quiet) return; playing = false; refreshButtons(); });
+au.addEventListener("ended", () => { if (quiet) return; playing = false; refreshButtons(); if (ui.loop && song) { au.currentTime = 0; au.play().catch(() => {}); } else onSongEnd(); });
+au.addEventListener("timeupdate", () => {   // 繰り返し時は、余韻の無音を待たずに頭へ戻る
+  if (ui.loop && song && !quiet && au.currentTime >= song.duration - song.start) au.currentTime = 0;
+});
+
+// スマホ(iOS)では、最初のタップで音声要素を使える状態にしておく必要がある
+let unlocked = false;
+function unlock() {
+  if (unlocked) return; unlocked = true; quiet = true;
+  try { au.src = silentURL(); au.play().then(() => au.pause()).catch(() => {}).finally(() => { quiet = false; }); } catch (e) { quiet = false; }
+}
+document.addEventListener("pointerdown", unlock, { once: true, capture: true });
+
+function stopAudio() { try { au.pause(); } catch (e) {} }
+
+async function select(i, auto) {
+  if (!tracks.length) {
+    ++token; stopAudio(); song = null; index = 0;
+    $("fill").style.width = "0%"; $("cur").textContent = "0:00"; $("dur").textContent = "0:00";
+    showTrack(); msg(""); return;
+  }
+  index = (i + tracks.length) % tracks.length;
+  const my = ++token, t = tracks[index];
+  stopAudio(); song = null;
+  $("fill").style.width = "0%"; $("cur").textContent = "0:00"; $("dur").textContent = "0:00";
+  showTrack(); msg("読み込み中");
+  try {
+    const s = await ensureSong(t);
+    if (my !== token) return;
+    $("dur").textContent = fmt(s.duration - s.start); renderList();
+    if (!t.url) { msg("変換中"); await new Promise((r) => setTimeout(r, 30)); }
+    await ensureAudio(t, s);
+    if (my !== token) return;
+    s.vis = t.vis; song = s;
+    loadAudio(t);
+    msg("");
+    if (auto) au.play().catch(() => {});
+  } catch (e) {
+    if (my === token && e.message !== "skip") msg(e.message || "読み込めません");
+  }
+}
+
+// リバーブ・コーラスは書き出しの時点で音に含まれるので、変えたら現在の曲を作り直す
+let rebakeTimer = null;
+function rebake() {
+  clearTimeout(rebakeTimer);
+  rebakeTimer = setTimeout(async () => {
+    const cur = tracks[index];
+    tracks.forEach((t) => { if (t !== cur && t.url) { URL.revokeObjectURL(t.url); t.url = null; t.vis = null; } });
+    if (!cur || !cur.song || !cur.url) return;
+    const my = token, pos = au.currentTime, was = !au.paused, old = cur.url;
+    msg("変換中");
+    cur.url = null;
+    try { await ensureAudio(cur, cur.song); } catch (e) { cur.url = old; msg(""); return; }
+    if (my !== token) return;
+    quiet = true;
+    au.addEventListener("loadedmetadata", () => { au.currentTime = pos; quiet = false; if (was) au.play().catch(() => {}); else { playing = false; refreshButtons(); } }, { once: true });
+    loadAudio(cur); song.vis = cur.vis;
+    URL.revokeObjectURL(old);
+    msg("");
+  }, 700);
+}
+
+function addFiles(files) {
+  const mids = [...files].filter((f) => /\.(mid|midi)$/i.test(f.name));
+  if (!mids.length) { msg("対応していないファイルです"); return; }
+  // MIDIが未設定の枠(Track 1, 2, …)に先頭から順に入れる。枠が足りなければ末尾に追加。
+  let first = -1;
+  mids.forEach((f) => {
+    const title = f.name.replace(/\.[^.]+$/, "");
+    let slot = tracks.findIndex((t) => !t.src && !t.file);
+    if (slot >= 0) { tracks[slot].title = title; tracks[slot].file = f; }
+    else { tracks.push({ title, file: f }); slot = tracks.length - 1; }
+    if (first < 0) first = slot;
+  });
+  select(first, false);
+}
+
+// ジャケットのエフェクト(PS2風のやわらかい波の連なり。画面の手前から奥へ進んでいくように見える)
+const fx = $("fx"), fc = fx.getContext("2d");
+const NB = 20, lv = new Array(NB).fill(0);
+let fw = 0, fh = 0, fdpr = 1, fdata = null, lastT = 0, flow = 0;
+// 波の列。q は 0(遠い地平線)〜1(手前)。手前ほど大きく、急に近づく
+const ROWS = 9;
+const sm = (x) => x * x * (3 - 2 * x);   // なめらかな0→1
+const rows = Array.from({ length: ROWS }, (_, i) => ({ q: i / ROWS, amp: .1, ph: Math.random() * 6.283 }));
+function fxResize() {
+  fdpr = window.devicePixelRatio || 1; fw = fx.clientWidth; fh = fx.clientHeight;
+  fx.width = Math.round(fw * fdpr); fx.height = Math.round(fh * fdpr); fc.setTransform(fdpr, 0, 0, fdpr, 0, 0);
+}
+new ResizeObserver(fxResize).observe(fx); fxResize();
+function drawFx(now) {
+  const dt = Math.min(50, lastT ? now - lastT : 16); lastT = now;
+  fc.clearRect(0, 0, fw, fh);
+  let live = false, vf = null;
+  if (song && song.vis && !au.paused) {
+    const fr = Math.min(Math.floor(au.currentTime * VIS_FPS), song.vis.length / NBND - 1);
+    if (fr >= 0) { vf = song.vis.subarray(fr * NBND, fr * NBND + NBND); live = true; }
+  }
+  let en = 0;
+  for (let i = 0; i < NB; i++) {
+    let v = 0;
+    if (live) {
+      const p = i / (NB - 1) * (NBND - 1), j = Math.min(NBND - 2, Math.floor(p)), q2 = p - j;
+      v = vf[j] * (1 - q2) + vf[j + 1] * q2;
+    }
+    lv[i] += (v - lv[i]) * (v > lv[i] ? .3 : .06);
+    en += lv[i];
+  }
+  en /= NB;
+  const bass = (lv[0] + lv[1] + lv[2] + lv[3]) / 4;
+  // 勢い(0〜1)。音が強いほど速く進む。ゆっくり加速・減速する
+  const drive = Math.min(1, en * 1.4 + bass * .6);
+  flow += (drive - flow) * Math.min(1, dt * .004);
+  const level = live ? Math.min(1, bass * .8 + en * .6) : .1 + .05 * Math.sin(now / 900);
+  const hy = fh * .4;
+
+  // 波の列を奥から手前へ進める。新しく奥に現れる波は、その瞬間の音の強さを持って手前へ流れてくる
+  const step = dt * (.00008 + flow * .00055);
+  for (const row of rows) {
+    row.q += step;
+    if (row.q >= 1) { row.q -= 1; row.amp = level; row.ph = Math.random() * 6.283; }
+  }
+  const sorted = rows.slice().sort((a, b) => a.q - b.q);
+  const stepX = Math.max(3, fw / 80);
+  for (const row of sorted) {
+    const q = row.q, depth = q * q;
+    const y0 = hy + (fh * 1.02 - hy) * depth;
+    const A = fh * (.02 + .3 * row.amp) * (.15 + depth * 1.1);
+    const band = (fh - hy) * (.06 + depth * .3);
+    // 奥から現れるときも、手前で消えるときも、なめらかに濃さを変える
+    const fade = sm(Math.min(1, q * 5)) * sm(Math.min(1, (1 - q) / .3));
+    const k = 1.2 + (1 - q) * 2.6;
+    const grad = fc.createLinearGradient(0, y0 - A, 0, y0 + band);
+    grad.addColorStop(0, "rgba(255,255,255," + (.4 * fade) + ")");
+    grad.addColorStop(1, "rgba(255,255,255," + (.04 * fade) + ")");
+    fc.fillStyle = grad;
+    fc.beginPath(); fc.moveTo(0, y0 + band);
+    for (let x = 0; x <= fw + stepX; x += stepX) {
+      const u = x / fw;
+      // 丸くふくらんだ、モコモコした形
+      const b = (Math.sin(u * 6.283 * k + row.ph) * .6 + Math.sin(u * 6.283 * k * 2.1 + row.ph * 1.7) * .4 + 1) / 2;
+      fc.lineTo(x, y0 - A * b);
+    }
+    fc.lineTo(fw, y0 + band); fc.closePath(); fc.fill();
+  }
+}
+
+// 再生位置の表示
+function frame(now) {
+  drawFx(now || 0);
+  if (song && !seeking) {
+    const L = song.duration - song.start, e = Math.max(0, Math.min(L, au.currentTime));
+    $("cur").textContent = fmt(e);
+    $("fill").style.width = (L > 0 ? e / L * 100 : 0) + "%";
+  }
+  requestAnimationFrame(frame);
+}
+
+// 操作
+const toggle = () => { if (song) (au.paused ? au.play().catch(() => {}) : au.pause()); };
+$("toggle").onclick = toggle;
+$("prev").onclick = () => {
+  const was = playing;
+  if (song && au.currentTime > 3) au.currentTime = 0;
+  else if (shuffle && played.length) select(played.pop(), was);
+  else select(index - 1, was);
+};
+$("next").onclick = () => goNext(playing, false);
+$("tracks").onclick = (e) => { const b = e.target.closest(".track"); if (b) select(Number(b.dataset.i), true); };
+
+const seekEl = $("seek");
+function ratioOf(e) { const r = seekEl.getBoundingClientRect(); return Math.max(0, Math.min(1, (e.clientX - r.left) / r.width)); }
+function preview(e) {
+  const L = song.duration - song.start, r = ratioOf(e);
+  $("fill").style.width = (r * 100) + "%"; $("cur").textContent = fmt(r * L);
+}
+seekEl.addEventListener("pointerdown", (e) => { if (!song) return; seeking = true; seekEl.setPointerCapture(e.pointerId); preview(e); });
+seekEl.addEventListener("pointermove", (e) => { if (seeking) preview(e); });
+seekEl.addEventListener("pointerup", (e) => {
+  if (!seeking) return; seeking = false;
+  au.currentTime = ratioOf(e) * (song.duration - song.start);
+});
+
+// 設定
+$("vol").addEventListener("input", (e) => { ui.vol = e.target.value / 100; $("volO").textContent = e.target.value; au.volume = ui.vol; });
+$("speed").addEventListener("input", (e) => {
+  $("speedO").textContent = e.target.value + "%";
+  ui.rate = e.target.value / 100; au.defaultPlaybackRate = ui.rate; au.playbackRate = ui.rate;
+});
+$("shuffleBtn").onclick = () => { shuffle = !shuffle; $("shuffleBtn").classList.toggle("on", shuffle); $("shuffleBtn").setAttribute("aria-pressed", shuffle); };
+$("loopBtn").onclick = () => { ui.loop = !ui.loop; $("loopBtn").classList.toggle("on", ui.loop); $("loopBtn").setAttribute("aria-pressed", ui.loop); };
+$("rev").addEventListener("input", (e) => { ui.rev = e.target.value / 100; $("revO").textContent = e.target.value + "%"; rebake(); });
+$("cho").addEventListener("input", (e) => { ui.cho = e.target.value / 100; $("choO").textContent = e.target.value + "%"; rebake(); });
+
+// MIDIファイルの追加(選択 / ドロップ)
+$("file").addEventListener("change", (e) => { addFiles(e.target.files); e.target.value = ""; });
+["dragenter", "dragover"].forEach((t) => window.addEventListener(t, (e) => e.preventDefault()));
+window.addEventListener("drop", (e) => { e.preventDefault(); if (e.dataTransfer && e.dataTransfer.files.length) addFiles(e.dataTransfer.files); });
+
+document.addEventListener("keydown", (e) => {
+  if (e.code === "Space" && !/^(BUTTON|INPUT|SELECT|TEXTAREA)$/.test(e.target.tagName)) { e.preventDefault(); toggle(); }
+});
+
+setupMediaSession();
+select(0, false);
+requestAnimationFrame(frame);
+})();
+</script>
+</body>
+</html>
