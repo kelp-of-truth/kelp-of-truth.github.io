@@ -858,10 +858,21 @@ au.addEventListener("timeupdate", () => {   // 繰り返し時は、余韻の無
 });
 
 // スマホ(iOS)では、最初のタップで音声要素を使える状態にしておく必要がある
-let unlocked = false;
+let unlocked = false, unlockBusy = false, unlockP = Promise.resolve();
 function unlock() {
-  if (unlocked) return; unlocked = true; quiet = true;
-  try { au.src = silentURL(); au.play().then(() => au.pause()).catch(() => {}).finally(() => { quiet = false; }); } catch (e) { quiet = false; }
+  if (unlocked) return; unlocked = true;
+  const keep = au.getAttribute("src");   // 保存済みの曲がすでに読み込まれている場合は、終わったあとで元に戻す
+  if (keep && !au.paused) return;
+  quiet = true; unlockBusy = true;
+  const silent = silentURL();
+  au.src = silent;
+  unlockP = new Promise((res) => {
+    const done = () => {
+      if (keep && au.getAttribute("src") === silent) au.src = keep;
+      quiet = false; unlockBusy = false; res();
+    };
+    try { au.play().then(() => { au.pause(); done(); }, done); } catch (e) { done(); }
+  });
 }
 document.addEventListener("pointerdown", unlock, { once: true, capture: true });
 
@@ -883,6 +894,7 @@ async function select(i, auto) {
     if (my !== token) return;
     $("dur").textContent = fmt(s.duration - s.start); renderList();
     await ensureAudio(t, s);
+    await unlockP;   // 最初のタップの準備が終わってから、曲を差し替える
     if (my !== token) return;
     s.vis = t.vis; song = s;
     loadAudio(t);
@@ -1015,7 +1027,12 @@ function frame(now) {
 }
 
 // 操作
-const toggle = () => { if (song) (au.paused ? au.play().catch(() => {}) : au.pause()); };
+const toggle = () => {
+  if (!song) return;
+  if (!au.paused && !quiet) { au.pause(); return; }
+  if (unlockBusy) unlockP.then(() => au.play().catch(() => {}));   // 準備の途中なら、終わってから再生する
+  else au.play().catch(() => {});
+};
 $("toggle").onclick = toggle;
 $("prev").onclick = () => {
   const was = playing;
